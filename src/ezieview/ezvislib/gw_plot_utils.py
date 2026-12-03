@@ -190,7 +190,7 @@ def jpl_safe_datetime(
         date_sanitized = datetime.datetime.strptime(
             f"{datestr}_{timestr}", "%Y%m%d_%H%M%S"
         ).replace(tzinfo=datetime.UTC)
-    except Exception as exc:
+    except (ValueError, TypeError, KeyError, RuntimeError) as exc:
         # Should fix cases where seconds was set to 60. Error handling should be made
         # more general, but this'll get us past the current roadblock.
         _datestr = datestr
@@ -849,7 +849,7 @@ def map_magnetic_continents(
     # When run at 50M resolution instead of 110, the following error is encountered:
     #   NotImplementedError: Sub-geometries may have coordinate sequences, but
     #   multi-part geometries do not
-    logger.info("Performing MLT coordinate transformation of continents")
+    logger.debug("Performing MLT coordinate transformation of continents")
     bgn = time.perf_counter()
     delta = 180.0 - sun_mlon
     MLT_sign = -1 if south_inverted else +1
@@ -875,7 +875,7 @@ def map_magnetic_continents(
             rasterized=True,
         )
     end = time.perf_counter()
-    logger.info(f"Elapsed time: {end - bgn:.2f} seconds")
+    logger.debug(f"Elapsed time: {end - bgn:.2f} seconds")
 
 
 # def watermark(ax):
@@ -946,37 +946,40 @@ def add_product_metadata(
         size (str, optional): Matplotlib font size for the metadata text.
             Defaults to "small".
     """
-    # prsd = parse_ezie_product_name(source)
-    # ver_str = f"v{prsd.vrsn}" if str(prsd.vrsn) != "nan" else "TEST"
-    # rev_str = f"r{prsd.rvsn}" if str(prsd.rvsn) != "nan" else "TEST"
-
     # Time specification differs from one product level to another (JPL vs APL?), and
-    # currently L3 products have no internal creation date metadata whatsoever. Deal
-    # with it.
+    # currently some L3 products have no internal creation date metadata whatsoever.
+    # Deal with it. =/
+    created_att = "Unknown"
     try:
-        created = nc_data["Metadata/CreationTimeString"][:]  # True creation date
-    except Exception as _exc:
-        created = datetime.datetime.fromtimestamp(
+        # True creation date
+        created_att: str = nc_data.getncattr(name="CreationTimeString")
+        logger.debug(
+            msg=f"Using netcdf timestamp {created_att}, "
+            f"attribute found in {nc_data.filepath()}"
+        )
+    except AttributeError as exc:
+        # Get estimated date from OS
+        created_att: str = datetime.datetime.fromtimestamp(
             os.path.getmtime(source), tz=datetime.UTC
-        ).isoformat()  # Get date from OS. Match JPL microseconds+TZ ISO format
+        ).isoformat()
+        logger.debug(
+            msg=f"Using OS timestamp {created_att}, "
+            f"netCDF attribute NOT found or malformed in {nc_data.filepath()}, "
+            f"exception was {exc}"
+        )
 
-    # Deal with product-specific time formatting differences
-    truncate = -4  # No TZ, has milliseconds
-    try:
-        _has_tz = created.index("+")
-        truncate -= 9  # cut more for microseconds + TZ specification
-    except Exception as _exc:
-        logger.warning(f"Problem handling timestamp formatting: {created!s}")
-    created = created[0:truncate]
+    # Deal with product-specific time formatting differences. Standardize to ISO format
+    # at millisecond resolution.
+    created_dt = datetime.datetime.fromisoformat(created_att).replace(
+        tzinfo=datetime.UTC
+    )
+    created_str = created_dt.isoformat(timespec="seconds")
 
-    # src_str = (
-    #     f"Source Directory: {source.parent!s}" if source.parent is not None else ""
-    # )
     fig.text(
         0.005 if not second else 0.60,
         0.005,
         # f"Data Version: {ver_str} Revision: {rev_str} Created: {created}   {src_str}",
-        f"Data Source: {source.name}  Source created at: {created}",
+        f"Data Source: {source.name}  Source created at: {created_str}",
         ha="left" if not second else "center",
         va="bottom",
         rotation=0,
@@ -1423,7 +1426,7 @@ def save_close_figure(
             logger.debug(f"{metadata!s}")
             if "EZIE Source Hash" in metadata:
                 old_hash = metadata["EZIE Source Hash"]
-        except Exception as exc:
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
             logger.warning(f"{exc}: Unable to read image metadata, will regenerate")
 
     if name_only:
@@ -1449,7 +1452,7 @@ def save_close_figure(
             metadata=metadata,
         )  # ty:ignore[possibly-missing-attribute]
         logger.info(f"Saved figure: {fig_path.name}")
-    except Exception as exc:
+    except (ValueError, TypeError, KeyError, RuntimeError) as exc:
         logger.error(f"Exception encountered: {exc}")
         logger.error("Processing skipped--truncated or corrupted data file?")
         logger.info(f"Failed to save figure: {fig_path.name}")

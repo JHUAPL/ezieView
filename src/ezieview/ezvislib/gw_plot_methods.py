@@ -25,6 +25,7 @@ from cartopy.feature.nightshade import Nightshade
 from cartopy.mpl.geoaxes import GeoAxes
 from cartopy.mpl.ticker import LatitudeFormatter
 from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.figure import Figure
 from matplotlib.gridspec import GridSpec
 from mpl_toolkits.axes_grid1 import make_axes_locatable
 from netCDF4 import Dataset, default_fillvals
@@ -63,6 +64,7 @@ from ezieview.ezvislib.gw_plot_params import (
     C,
 )
 from ezieview.ezvislib.gw_plot_utils import (
+    EzieProductName,
     add_pipeline_metadata,
     add_product_metadata,
     filter_files_by_version,
@@ -161,6 +163,13 @@ def _load_l3_pass(nc3: Dataset) -> L3PassData:
         TypeError: If the L3 file's time field does not contain
             datetime.datetime or np.datetime64 objects.
     """
+    if "l2_data" not in nc3.groups:
+        logger.error(msg=f"l2_data group not present in file {nc3.filepath()}")
+        return
+    if "l3_data" not in nc3.groups:
+        logger.error(msg=f"l3_data group not present in file {nc3.filepath()}")
+        return
+
     time_utc = np.array(
         [datetime.datetime.fromisoformat(_) for _ in nc3["/l2_data/time_utc"][:]]
     )
@@ -171,8 +180,8 @@ def _load_l3_pass(nc3: Dataset) -> L3PassData:
 
     # Use midpoint to select map orientation
     midpt = len(time_utc) // 2
-    lat_at_midpt = nc3["l2_data/sc_lat"][midpt]
-    lon_at_midpt = nc3["l2_data/sc_lon"][midpt]
+    lat_at_midpt = nc3["/l2_data/sc_lat"][midpt]
+    lon_at_midpt = nc3["/l2_data/sc_lon"][midpt]
 
     # Grab J, B, and coordinate data arrays
     lat_mesh = nc3["/l3_data/lat"][:]
@@ -211,29 +220,31 @@ def _load_l3_pass(nc3: Dataset) -> L3PassData:
     )
 
 
-def _l3_source_from_l2(l2_sorc: Path) -> Path:
+def _l3_source_from_l2(in_sorc: Path, reverse_lookup: bool = False) -> Path:
     """
-    Derive the corresponding L3 product path from an L2 product path by
-    replacing the product-level token in the file name (not any "l2"
-    substring in directory names).
+    Derive the corresponding L3 product path from an L2 product path by replacing ALL
+    occurences of "l2" with "l3" in the full path name.
     """
     # Full-path l2->l3 substitution. This file may not exist, but provides the desired
     # search pattern to look for alternate versions and revisions.
-    nc3_sorc = Path(l2_sorc.as_posix().replace("l2", "l3"))
-    prsd = parse_ezie_product_name(nc3_sorc)
+    if not reverse_lookup:
+        out_sorc = Path(in_sorc.as_posix().replace("l2", "l3"))
+    else:
+        out_sorc = Path(in_sorc.as_posix().replace("l3", "l2"))
+    prsd = parse_ezie_product_name(source=out_sorc)
     # FIXME: file_pattern is FRAGILE - will break if version/revsion format changes!
     # Switch to slightly more robust regex instead?
     candidates = filter_files_by_version(
-        file_directory=nc3_sorc.parent,
-        file_pattern=f"{nc3_sorc.stem[:-9]}*.nc4",
+        file_directory=out_sorc.parent,
+        file_pattern=f"{out_sorc.stem[:-9]}*.nc4",
         start_date=prsd.dttm,
         stop_date=prsd.dttm,
         remove_near_dupes=True,
     )
-    nc3_sorc = None
+    out_sorc = None
     if candidates is not None and len(candidates) >= 1:
-        nc3_sorc = candidates[0]
-    return nc3_sorc
+        out_sorc = candidates[0]
+    return out_sorc
 
 
 def _apply_dark_mode(dark_mode: bool) -> None:
@@ -2331,6 +2342,44 @@ def map_sc_mem_footprints_magnetic(
         )
 
 
+def Geocentric_to_PlateCarree_vector_components(
+    east: list[float] | np.ndarray,
+    north: list[float] | np.ndarray,
+    latitude: list[float] | np.ndarray,
+):
+    """
+    Convert east north vector components to Plate Carree projection.
+    Preserves shape and norm.
+
+    This method was contributed by Karl Laundal. It applies a correction to the quiver
+    arrow direction to address a known cartopy bug, as documented here:
+
+        https://github.com/SciTools/cartopy/issues/1179
+
+    Args:
+        east: array-like
+            eastward components
+        north: array-like
+            westward components
+        latitude: array-like
+            latitude of each vector in degrees
+
+    Returns:
+        east, north in Plate Carree projection
+
+    """
+    magnitude = np.sqrt(east**2 + north**2)
+
+    east_pc = east / np.cos(np.radians(latitude))
+
+    magnitude_pc = np.sqrt(east_pc**2 + north**2)
+
+    east_pc = east_pc * magnitude / magnitude_pc
+    north_pc = north * magnitude / magnitude_pc
+
+    return east_pc, north_pc
+
+
 def l3_map(
     l3_map_axs: GeoAxes,
     l3_data: L3PassData,
@@ -2409,23 +2458,26 @@ def l3_map(
     x0_m, y0_m = map_proj.transform_point(
         lonmid, latmid + ext_shift, src_crs=DATA_TRANSFORM
     )
-    logger.debug(
-        f"{x0_m - swath_wid} {x0_m + swath_wid} {y0_m - swath_len} {y0_m + swath_len}"
-    )
-    l3_map_axs.set_extent(
-        (x0_m - swath_wid, x0_m + swath_wid, y0_m - swath_len, y0_m + swath_len),
-        crs=map_proj,
-    )
+    try:
+        l3_map_axs.set_extent(
+            (x0_m - swath_wid, x0_m + swath_wid, y0_m - swath_len, y0_m + swath_len),
+            crs=map_proj,
+        )
+    except ValueError:
+        logger.error(
+            f"Calculated map extent: {x0_m - swath_wid} {x0_m + swath_wid} {y0_m - swath_len} {y0_m + swath_len}"
+        )
+        logger.error(f"Observation midpoint was {midpt!s}")
 
     if (hemisphere == SOUTH) and south_inverted:
-        logger.info("Mapping continents in reversed longitude coordinates")
+        logger.debug("Mapping continents in reversed longitude coordinates")
         map_inverted_continents(
             ax=l3_map_axs,
             linewidth=0.5,
             color="xkcd:black" if not dark_mode else DARK_MODE_GRID_COLOR,
         )
     else:
-        logger.info("Mapping continents in standard longitude coordinates")
+        logger.debug("Mapping continents in standard longitude coordinates")
         l3_map_axs.coastlines(
             resolution="110m",
             linewidth=0.5,
@@ -2607,6 +2659,10 @@ def l3_map(
         transform=DATA_TRANSFORM,
     )
 
+    # contourf displays severe "glitching" when the mesh encompasses the geographic
+    # pole, with filled polygons wrapping longitudinally around the pole in the wrong
+    # sense. This generates a visual pattern resembling one of those big old-fashioned
+    # lollipops with concentric swirls of color. So... DO NOT USE IT
     # sc = l3_map_axs.contourf(
     #     b_sign_mod * lon_mesh,
     #     lat_mesh,
@@ -2617,13 +2673,34 @@ def l3_map(
     #     transform=DATA_TRANSFORM,
     # )
 
+    # DEBUG: Specify current vectors to test cartopy quiver arrow direction fix below.
+    # Je[:, :] = 0.2
+    # Jn[:, :] = 0.0
+
+    # Choose A, here, or...
+    # Apply a correction to the arrow direction to compensate for a known cartopy bug,
+    # as documented here: https://github.com/SciTools/cartopy/issues/1179
+    Je_pc, Jn_pc = Geocentric_to_PlateCarree_vector_components(
+        Je.flatten(), Jn.flatten(), lat_mesh.flatten()
+    )
+
+    # ... choose B, here. Do NOT run both!
+    # Temporarily disable above fix for A/B testing
+    # Je_pc = Je.flatten()
+    # Jn_pc = Jn.flatten()
+
+    # Yes, we're reshaping and then re-flattening below, but this maintains the original
+    # code flow in the event the update above is reverted and we do... something else.
+    Je_pc = np.reshape(Je_pc, lon_mesh.shape)
+    Jn_pc = np.reshape(Jn_pc, lon_mesh.shape)
+
     # Retrieved J. First four positional-only args to quiver are X,Y,U,V.
     # Currently only X and U need to be tweaked for looking-down-through-earth SH plots
     q = l3_map_axs.quiver(
         MLT_sign * lon_mesh[::m_stride, ::m_stride].flatten(),
         lat_mesh[::m_stride, ::m_stride].flatten(),
-        MLT_sign * Je[::m_stride, ::m_stride].flatten(),
-        Jn[::m_stride, ::m_stride].flatten(),
+        MLT_sign * Je_pc[::m_stride, ::m_stride].flatten(),
+        Jn_pc[::m_stride, ::m_stride].flatten(),
         scale=qmax,
         width=qwid,
         color="xkcd:black" if not dark_mode else "orange",
@@ -2736,13 +2813,13 @@ def plot_b_1D_maps_with_time(
     Returns:
         None
     """
-    start = time.perf_counter()
+    start: float = time.perf_counter()
     _apply_dark_mode(dark_mode)
-    prsd = parse_ezie_product_name(source=source)
+    prsd: EzieProductName = parse_ezie_product_name(source=source)
     plot_type: str = "l3-l2"
-    obs_date = datetime.datetime.strptime(prsd.date, EZIE_DATE_FORMAT).replace(
-        tzinfo=datetime.UTC
-    )
+    obs_date: datetime.datetime = datetime.datetime.strptime(
+        prsd.date, EZIE_DATE_FORMAT
+    ).replace(tzinfo=datetime.UTC)
 
     # See if this figure already exists.
     # Do NOT remake an existing figure unless the overwrite flag is set.
@@ -2766,7 +2843,7 @@ def plot_b_1D_maps_with_time(
         l3_data = _load_l3_pass(nc_data)
     except TypeError:
         raise
-    except (ValueError, RuntimeError) as exc:
+    except (KeyError, ValueError, RuntimeError) as exc:
         logger.error(f"Encountered exception while processing L3 file: {exc}")
         return
 
@@ -2820,7 +2897,7 @@ def plot_b_1D_maps_with_time(
     )
 
     # Set up figure and projection for cartopy
-    fig = plt.figure(num=prsd.time, figsize=(9.6, 8.0))
+    fig: Figure = plt.figure(num=prsd.time, figsize=(9.6, 8.0))
     l3_map_axs: GeoAxes = fig.add_subplot(1, 1, 1, projection=map_proj)
 
     b_sign_mod = -1 if hemisphere == SOUTH else +1  # sign of dB_down flips
@@ -2877,9 +2954,9 @@ def plot_b_1D_maps_with_time(
            are also shown.
            """
     fig.text(
-        0.50,
-        0.90,
-        subtitle,
+        x=0.50,
+        y=0.90,
+        s=subtitle,
         wrap=False,
         ha="center",
         va="bottom",
@@ -2898,8 +2975,8 @@ def plot_b_1D_maps_with_time(
         dpi=figure_dpi,
         dark_mode=dark_mode,
     )
-    end = time.perf_counter()
-    logger.info(f"Elapsed time: {end - start:.2f} seconds.")
+    end: float = time.perf_counter()
+    logger.info(msg=f"Elapsed time: {end - start:.2f} seconds.")
 
 
 def plot_retrieved_B_and_J(
@@ -3063,6 +3140,8 @@ def plot_retrieved_B_and_J(
     with Dataset(nc3_sorc, mode="r") as nc3_data:
         try:
             l3_data = _load_l3_pass(nc3_data)
+            if l3_data is None:
+                raise ValueError
         except TypeError:
             raise
         except (ValueError, RuntimeError) as exc:

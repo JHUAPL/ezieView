@@ -65,7 +65,7 @@ def file_handler(
         with Dataset(each_file, mode="r") as nc_data:
             try:
                 nobs = nc_data.dimensions["ObsRate"].size
-            except (ValueError, TypeError, RuntimeError) as exc:
+            except (KeyError, ValueError, TypeError, RuntimeError) as exc:
                 logger.error(
                     f"Exception: {exc} obtaining ObsRate in file {each_file.as_posix()}"
                 )
@@ -167,22 +167,28 @@ def file_handler(
         # Grab pipeline version info from corresponding L2 file if it is not yet
         # incorporated in the supplied product. REMOVE this once ALL product files have
         # been updated.
-        source_l2 = each_file.with_name(each_file.name.replace("l3", "l2", 1))
+        # source_l2 = Path(each_file.as_posix().replace("l3", "l2"))
+        source_l2: Path = gw_plot_methods._l3_source_from_l2(
+            each_file, reverse_lookup=True
+        )
         git_branch = None
         git_commit = None
-        for src in (each_file, source_l2):
+        look_in = [each_file]
+        if source_l2 is not None:
+            look_in.append(source_l2)
+        for src in look_in:
             try:
                 with Dataset(src, mode="r") as data:
                     git_branch = str(data["Configuration/git_branch"][:])
                     git_commit = str(data["Configuration/git_hash"][:])
                 break
-            except (ValueError, TypeError, RuntimeError) as exc:
+            except (ValueError, TypeError, KeyError, RuntimeError) as exc:
                 logger.warning(f"Unable to get git branch/commit from {src}: {exc}")
 
         with Dataset(each_file, mode="r") as nc_data:
             try:
                 nobs = nc_data["l2_data/time_utc"].size
-            except (ValueError, TypeError, RuntimeError) as exc:
+            except (KeyError, ValueError, TypeError, RuntimeError) as exc:
                 logger.error(
                     f"Exception: {exc} field (time_utc) missing in "
                     f"file {each_file.as_posix()}"
@@ -384,7 +390,7 @@ def main(
         n_process = min(os.cpu_count() // 2, 15)  # max 15 orbits/day, should suffice
         with multiprocessing.Pool(processes=n_process) as pool:
             logger.info(f"Distributing jobs to {n_process} processes")
-            # NOTE: Per-process logging is not currenrly supported when multiprocessing
+            # NOTE: Per-process logging is not currently supported when multiprocessing
             # is enabled. Only the main thread entries will be logged.
             file_args = [
                 (
