@@ -263,6 +263,7 @@ def _plot_needs_update(
     obs_date: datetime.datetime,
     plot_type: str,
     *,
+    alt_source: Path | None = None,
     type_desc: str | None = None,
     spacecraft: str | None = None,
     orbit: int | None = None,
@@ -298,8 +299,9 @@ def _plot_needs_update(
         Path | None: Target plot path if plotting should proceed, or None
             if an up-to-date plot already exists and overwrite is not set.
     """
-    ftgt, old_hash, new_hash = save_close_figure(
+    ftgt, old_hash, new_hash, alt_old_hash, alt_new_hash = save_close_figure(
         source=source,
+        alt_source=alt_source,
         save_directory=save_directory,
         obs_date=obs_date,
         spacecraft=spacecraft,
@@ -314,11 +316,12 @@ def _plot_needs_update(
     )
     logger.debug(f"Checked file: {ftgt.as_posix()}")
     if not plot_update_required(
-        source=source,
         ftgt=ftgt,
         plot_type=type_desc if type_desc is not None else plot_type,
         old_hash=old_hash,
         new_hash=new_hash,
+        alt_old_hash=alt_old_hash,
+        alt_new_hash=alt_new_hash,
         overwrite=overwrite,
     ):
         return None
@@ -337,8 +340,7 @@ def _finalize_figure(
     dark_mode: bool = False,
 ) -> None:
     """
-    Add the suptitle, product and pipeline metadata, and the EZIE logo to a
-    figure.
+    Add the suptitle, product and pipeline metadata, and the EZIE logo to a figure.
     """
     fig.suptitle(title, weight="bold", fontsize="x-large", y=0.99, va="top")
     add_product_metadata(fig=fig, nc_data=nc_data, source=source, size=size)
@@ -569,28 +571,27 @@ def _setup_mlat_mlt_axes(lat_axs: plt.Axes) -> plt.Axes:
 
 
 def plot_update_required(
-    source: Path,
     ftgt: Path,
     plot_type: str,
     old_hash: str,
     new_hash: str,
+    alt_old_hash: str | None = None,
+    alt_new_hash: str | None = None,
     overwrite: bool = False,
 ):
     if ftgt.exists():
-        if old_hash == new_hash:
+        if old_hash == new_hash and alt_old_hash == alt_new_hash:
             if not overwrite:
                 logger.info(
-                    f"File exists, source hash unchanged, skipping: {ftgt.name}"
+                    msg=f"File exists, source hash[es] unchanged, skipping: {ftgt.name}"
                 )
                 return False
             else:
                 logger.info(
-                    f"File exists but overwrite flag is set, replacing: {ftgt.name}"
+                    msg=f"File exists but overwrite flag is set, replacing: {ftgt.name}"
                 )
         else:
-            logger.info(
-                f"Source file hash has changed, updating plot for: {source.name}"
-            )
+            logger.info(msg="A source file hash has changed, updating plot")
     else:
         logger.info(f"File does not exist, creating {plot_type} plot: {ftgt.name}")
     return True
@@ -1585,11 +1586,12 @@ def plot_retrieved_bd_only(
     #     use_obs = np.s_[5:-5]
     # else:
     #     use_obs = np.s_[:]
-    use_obs = np.s_[:]  # See how things look without the haircut now
+    # See how things look without the haircut now
+    use_obs: slice[None, None, None] = np.s_[:]
 
     # Define smoothing parameters for curve to be overlain on (noisy) dB plots.
-    max_win = len(time_utc[use_obs])
-    ave_win = min(AVERAGING_WINDOW, max_win)
+    max_win: int = len(time_utc[use_obs])
+    ave_win: int = min(AVERAGING_WINDOW, max_win)
 
     # Extract MEM retrieved dBs, geolocation and magnetic coordinates, covariance fields
     if mode.lower() == "corrected":
@@ -2280,7 +2282,7 @@ def map_sc_mem_footprints_magnetic(
                 horizontalalignment="center",
             )
 
-    # FIXME: We might need to adjust these algorithmicallly based on the time spacing of
+    # FIXME: We might need to adjust these algorithmically based on the time spacing of
     # the L0A points
     # mew, mkevry = 0.6, 2  # for "sparse" files
     mew, mkevry = 0.9, 10  # for "dense" files
@@ -2351,8 +2353,8 @@ def Geocentric_to_PlateCarree_vector_components(
     Convert east north vector components to Plate Carree projection.
     Preserves shape and norm.
 
-    This method was contributed by Karl Laundal. It applies a correction to the quiver
-    arrow direction to address a known cartopy bug, as documented here:
+    This method was contributed by Karl Laundal (DTK). It applies a correction to the
+    quiver arrow direction to address a known cartopy bug, as documented here:
 
         https://github.com/SciTools/cartopy/issues/1179
 
@@ -2768,7 +2770,7 @@ def l3_map(
 
 
 def plot_b_1D_maps_with_time(
-    nc_data: Dataset,
+    l3_nc_data: Dataset,
     source: Path,
     save_directory: Path,
     south_inverted: bool = False,
@@ -2783,32 +2785,29 @@ def plot_b_1D_maps_with_time(
     """
     Plot the retrieved 1-D B field maps versus time for L3 products.
 
-    Generates the AEJ L3 B-up data output plots from B-down L2 inputs (based
-    on the plot_btot_maps_with_time approach). All input arrays are expected to
-    be 1-D.
+    Generates the AEJ L3 B-up data output plots from B-down L2 inputs (based on the
+    plot_btot_maps_with_time approach). All input arrays are expected to be 1-D.
 
     Args:
-        nc_data (Dataset): Open netCDF4 Dataset of the L3 file used as input.
-        source (Path): Path of the L3 source file, used for plot naming and
-            metadata.
-        save_directory (Path): Root directory in which to save the generated
-            plot files.
-        south_inverted (bool, optional): Invert the southern hemisphere MLT
-            axis (heliospheric community mapping style). Defaults to False.
-        git_branch (str, optional): Pipeline branch to display (used because
-            L3 products do not yet carry pipeline metadata).
+        l3_nc_data (Dataset): Open netCDF4 Dataset of the L3 file used as input.
+        source (Path): Path of the L3 source file, used for plot naming and metadata.
+        save_directory (Path): Root directory in which to save the generated plot files.
+        south_inverted (bool, optional): Invert the southern hemisphere MLT axis
+        (heliospheric community mapping style). Defaults to False.
+        git_branch (str, optional): Pipeline branch to display (used because L3 products
+            do not yet carry pipeline metadata).
             Defaults to "Unavailable".
-        git_commit (str, optional): Pipeline commit hash to display (used
-            because L3 products do not yet carry pipeline metadata).
+        git_commit (str, optional): Pipeline commit hash to display (used because L3
+            products do not yet carry pipeline metadata).
             Defaults to "Unavailable".
-        figure_dpi (int, optional): Resolution (DPI) at which to generate the
-            plots. Defaults to 200.
+        figure_dpi (int, optional): Resolution (DPI) at which to generate the plots.
+            Defaults to 200.
         dark_mode (bool, optional): Generate plots using 'dark mode' format.
             Defaults to False.
         old_format (bool, optional): Use the legacy plot file naming scheme.
             Defaults to False.
-        overwrite (bool, optional): Overwrite existing plot files; otherwise
-            skip. Defaults to False.
+        overwrite (bool, optional): Overwrite existing plot files; otherwise skip.
+            Defaults to False.
 
     Returns:
         None
@@ -2840,7 +2839,7 @@ def plot_b_1D_maps_with_time(
         return
 
     try:
-        l3_data = _load_l3_pass(nc_data)
+        l3_data = _load_l3_pass(nc3=l3_nc_data)
     except TypeError:
         raise
     except (KeyError, ValueError, RuntimeError) as exc:
@@ -2929,7 +2928,7 @@ def plot_b_1D_maps_with_time(
     )
     _finalize_figure(
         fig=fig,
-        nc_data=nc_data,
+        nc_data=l3_nc_data,
         source=source,
         title=fig_title,
         git_branch=git_branch,
@@ -3039,19 +3038,18 @@ def plot_retrieved_B_and_J(
 
     # Collate netcdf data for all spacecraft and orbits on the selected day and orbit.
 
-    # Get time data (strings) and convert to datetime objects.
-    # L2 files are already broken up into discrete science passes.
-    # if len(nc_data["Time/time_utc"]) == 0:
+    # Get time data (strings) and convert to datetime objects. L2 files are already
+    # broken up into discrete science passes.
     try:
         time_utc, obs_date = get_datetime_from_utc_string(nc2_data.groups["Time"])
     except (ValueError, TypeError, RuntimeError) as exc:
-        logger.error(f"Exception encountered: {exc}")
-        logger.error("Processing skipped--truncated or corrupted data file?")
-        logger.error(f"Problem file (datetime values): {nc2_sorc.as_posix()}")
+        logger.error(msg=f"Exception encountered: {exc}")
+        logger.error(msg="Processing skipped--truncated or corrupted data file?")
+        logger.error(msg=f"Problem file (datetime values): {nc2_sorc.as_posix()}")
         return
-    t_stamp = time_utc[0].strftime("%H%M%S")
-    orb_num = nc2_data["Science/orbit_number"][0]
-    sc_id = nc2_data.getncattr("SpaceVehicle")
+    t_stamp: str = time_utc[0].strftime("%H%M%S")
+    orb_num: str = nc2_data["Science/orbit_number"][0]
+    sc_id: str = nc2_data.getncattr("SpaceVehicle")
 
     # This field _should_ be constant but do the following for robustness?
     reference_altitude_km = np.nanmedian(nc2_data["Geolocation/reference_altitude"])
@@ -3075,6 +3073,7 @@ def plot_retrieved_B_and_J(
 
     ftgt = _plot_needs_update(
         source=nc2_sorc,
+        alt_source=nc3_sorc,
         save_directory=save_directory,
         obs_date=obs_date,
         plot_type=plot_type,
@@ -3583,6 +3582,7 @@ def plot_retrieved_B_and_J(
     )
     save_close_figure(
         source=nc2_sorc,
+        alt_source=nc3_sorc,
         save_directory=save_directory,
         figure=fig,
         obs_date=obs_date,

@@ -29,6 +29,7 @@ import numpy as np
 from apexpy import Apex
 from netCDF4 import Dataset
 from PIL import Image
+from PIL.ImageFile import ImageFile
 
 from ezieview.ezvislib.gw_plot_params import DFLT_RES, REFERENCE_ALTITUDE_KM
 
@@ -1349,6 +1350,7 @@ def save_close_figure(
     save_directory: Path,
     name_only: bool = False,
     source: Path | None = None,
+    alt_source: Path | None = None,
     figure: plt.Figure | None = None,
     spacecraft: str | None = None,
     orbit: int | None = None,
@@ -1363,38 +1365,35 @@ def save_close_figure(
     parameters via _build_figure_path().
 
     Args:
-        plot_type (str): Short identifier of the plot type, used in the file
-            name.
-        obs_date (datetime.datetime): UTC date of the observations, used for
-            the output subdirectory and file name.
+        plot_type (str): Short identifier of the plot type, used in the file name.
+        obs_date (datetime.datetime): UTC date of the observations, used for the output
+            subdirectory and file name.
         save_directory (Path): Root directory in which to save the plot file.
-        name_only (bool, optional): If True, compute the file path and return
-            it (with hashes) without saving or closing anything.
-            Defaults to False.
-        source (Path | None, optional): Path of the source data file, used for
-            change detection (MD5 hash) and plot naming. None for daily
-            summary plots. Defaults to None.
-        figure (plt.Figure | None, optional): Figure to save and close.
-            Defaults to None.
-        spacecraft (str | None, optional): Spacecraft identifier (e.g., "A",
-            "B", or "C"). Defaults to None.
-        orbit (int | None, optional): Orbit number (may be a timestamp proxy
-            until actual orbit numbers are available). Defaults to None.
-        tstmp (int | None, optional): Pass start timestamp used in the file
-            name for L0/L1 products. Defaults to None.
-        version (str | None, optional): Product version/revision string
-            included in the file name. Defaults to None.
-        dpi (int | None, optional): Resolution (DPI) at which to save the
-            figure. Defaults to DFLT_RES.
-        dark_mode (bool, optional): Include "DM" rather than "LM" in the file
-            name when old_format is used. Defaults to False.
-        old_format (bool, optional): Use the legacy file naming scheme.
-            Defaults to False.
+        name_only (bool, optional): If True, compute the file path and return it (with
+            hashes) without saving or closing anything. Defaults to False.
+        source (Path | None, optional): Path of the source data file, used for change
+            detection (MD5 hash) and plot naming. None for daily summary plots. Defaults
+            to None.
+        figure (plt.Figure | None, optional): Figure to save and close. Defaults to
+            None.
+        spacecraft (str | None, optional): Spacecraft identifier (e.g., "A", "B", or
+            "C"). Defaults to None.
+        orbit (int | None, optional): Orbit number (may be a timestamp proxy until
+            actual orbit numbers are available). Defaults to None.
+        tstmp (int | None, optional): Pass start timestamp used in the file name for
+            L0/L1 products. Defaults to None.
+        version (str | None, optional): Product version/revision string included in the
+            file name. Defaults to None.
+        dpi (int | None, optional): Resolution (DPI) at which to save the figure.
+            Defaults to DFLT_RES.
+        dark_mode (bool, optional): Include "DM" rather than "LM" in the file name when
+            old_format is used. Defaults to False.
+        old_format (bool, optional): Use the legacy file naming scheme. Defaults to
+            False.
 
     Returns:
-        Path | tuple[Path, str | None, str | None]: The path of the saved
-            figure, or, when name_only is True, a tuple of (path, old source
-            hash, new source hash).
+        Path | tuple[Path, str | None, str | None]: The path of the saved figure, or,
+            when name_only is True, a tuple of (path, old source hash, new source hash).
     """
 
     old_hash = None
@@ -1402,6 +1401,12 @@ def save_close_figure(
         new_hash = hash_ezie_data_product(source=source)
     else:
         new_hash = None
+
+    alt_old_hash = None
+    if alt_source is not None:
+        alt_new_hash = hash_ezie_data_product(source=alt_source)
+    else:
+        alt_new_hash = None
 
     fig_path = _build_figure_path(
         plot_type=plot_type,
@@ -1420,18 +1425,20 @@ def save_close_figure(
     if not old_format and fig_path.exists():
         # Open image and access metadata (PNG text chunks)
         try:
-            img = Image.open(fig_path)
+            img: ImageFile = Image.open(fig_path)
             metadata = img.text
-            logger.debug(f"{type(metadata)}")
-            logger.debug(f"{metadata!s}")
+            logger.debug(msg=f"{type(metadata)}")
+            logger.debug(msg=f"{metadata!s}")
             if "EZIE Source Hash" in metadata:
                 old_hash = metadata["EZIE Source Hash"]
+            if "Additional EZIE Source Hash" in metadata:
+                alt_old_hash = metadata["Additional EZIE Source Hash"]
         except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
-            logger.warning(f"{exc}: Unable to read image metadata, will regenerate")
+            logger.warning(msg=f"{exc}: Unable to read image metadata, will regenerate")
 
     if name_only:
-        logger.debug(f"Figure path would be: {fig_path.name}")
-        return fig_path, old_hash, new_hash
+        logger.debug(msg=f"Figure path would be: {fig_path.name}")
+        return fig_path, old_hash, new_hash, alt_old_hash, alt_new_hash
 
     # Plot creation and modification times are already in the standard PNG metadata:
     #   Properties:
@@ -1439,10 +1446,12 @@ def save_close_figure(
     #     date:modify: 2026-03-07T02:38:41+00:00
     #     date:timestamp: 2026-03-07T02:41:33+00:00
     if source is not None:
-        # "EZIE Plot Creation Time": datetime.datetime.now(tz=datetime.UTC).isoformat(
-        #     timespec="seconds"
-        # ),
-        metadata = {"EZIE Source File": source.name, "EZIE Source Hash": new_hash}
+        metadata: dict = {}
+        metadata["EZIE Source File"] = source.name
+        metadata["EZIE Source Hash"] = new_hash
+        if alt_source is not None:
+            metadata["Additional EZIE Source File"] = alt_source.name
+            metadata["Additional EZIE Source Hash"] = alt_new_hash
     else:
         metadata = None
     try:

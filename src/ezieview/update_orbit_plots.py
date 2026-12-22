@@ -199,7 +199,7 @@ def file_handler(
                 return
 
             gw_plot_methods.plot_b_1D_maps_with_time(
-                nc_data=nc_data,
+                l3_nc_data=nc_data,
                 source=each_file,
                 save_directory=out_dir_path,
                 south_inverted=True,

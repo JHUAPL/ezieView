@@ -20,6 +20,7 @@ dependencies = [
   "numpy",
   "requests",
   "scipy",
+  "shapely",
   "spiceypy",
 ]
 

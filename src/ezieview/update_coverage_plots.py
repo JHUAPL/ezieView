@@ -176,7 +176,7 @@ def _skip_existing(
     Return True, logging the skip, if the plot file for this plot type already
     exists and overwrite is disabled.
     """
-    fig_path, _old_hash, _new_hash = save_close_figure(
+    fig_path, _old_hash, _new_hash, _alt_old_hash, _alt_new_hash = save_close_figure(
         obs_date=obs_date,
         plot_type=plot_type,
         save_directory=output_dir,
